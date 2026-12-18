@@ -304,3 +304,4 @@ SHOW GRANTS FOR 'chat_reader'@'localhost';
 -- INSERT INTO messages (channel_id, user_id, content) VALUES (1,1,'x'); -- 1142 거부
 -- DELETE FROM users;                                                 -- 1142 거부
 -- CALL send_message(1, 1, 'x', @r);                                  -- 1370 거부
+
