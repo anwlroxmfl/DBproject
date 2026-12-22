@@ -51,6 +51,15 @@
 
       <section class="chat-main">
         <div class="chat-header" id="chat-header"></div>
+        <div class="search-bar">
+          <input id="input-search" type="search" maxlength="100" autocomplete="off"
+                 placeholder="메시지 검색 (LIKE '%단어%')" aria-label="메시지 검색">
+          <select id="search-scope" aria-label="검색 범위">
+            <option value="all">전체 채널</option>
+            <option value="channel">이 채널</option>
+          </select>
+        </div>
+        <div class="search-results" id="search-results" hidden></div>
         <div class="messages" id="messages"></div>
         <form id="form-message" class="composer">
           <div class="composer-note" id="composer-note"></div>

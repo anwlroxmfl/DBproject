@@ -97,6 +97,27 @@ ORDER BY created_at DESC
 LIMIT 50;`
   },
   {
+    label: '메시지 검색 (LIKE)',
+    sql: `SELECT c.channel_name AS 채널,
+       IFNULL(u.name, '(탈퇴한 사용자)') AS 보낸사람,
+       m.content AS 내용,
+       m.created_at AS 시간
+FROM messages m
+JOIN channels c   ON m.channel_id = c.channel_id
+LEFT JOIN users u ON m.user_id = u.user_id
+WHERE m.content LIKE '%안녕%'
+ORDER BY m.created_at DESC
+LIMIT 50;`
+  },
+  {
+    label: '검색 실행 계획 (인덱스 사용 여부)',
+    sql: `EXPLAIN QUERY PLAN
+SELECT * FROM messages
+WHERE content LIKE '%안녕%'
+ORDER BY created_at DESC
+LIMIT 50;`
+  },
+  {
     label: '테이블·뷰·인덱스 목록',
     sql: `SELECT type, name, tbl_name FROM sqlite_master
 WHERE name NOT LIKE 'sqlite_%'

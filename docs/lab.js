@@ -9,6 +9,7 @@
   const $ = (sel) => document.querySelector(sel);
   const tick = () => new Promise((r) => setTimeout(r, 30));
   const TARGET_QUERY = 'SELECT * FROM messages WHERE channel_id = 1 ORDER BY created_at DESC LIMIT 50';
+  const SEARCH_QUERY = "SELECT * FROM messages WHERE content LIKE '%#77777%' ORDER BY created_at DESC LIMIT 50";
   let lastMarkdown = '';
 
   function status(text) { $('#lab-status').textContent = text; }
@@ -34,19 +35,19 @@
   }
 
   // 실행 계획 텍스트
-  function plan(db) {
-    const r = db.exec(`EXPLAIN QUERY PLAN ${TARGET_QUERY}`);
+  function plan(db, sql = TARGET_QUERY) {
+    const r = db.exec(`EXPLAIN QUERY PLAN ${sql}`);
     return r[0].values.map((row) => row[3]);
   }
 
   // 평균 실행 시간: 300ms가 찰 때까지 반복해서 평균 (타이머 해상도 문제를 줄이기 위해)
-  function timeQuery(db) {
-    for (let i = 0; i < 3; i++) db.exec(TARGET_QUERY); // 워밍업
+  function timeQuery(db, sql = TARGET_QUERY) {
+    for (let i = 0; i < 3; i++) db.exec(sql); // 워밍업
     let reps = 0;
     const start = performance.now();
     let elapsed = 0;
     while (elapsed < 300 && reps < 5000) {
-      db.exec(TARGET_QUERY);
+      db.exec(sql);
       reps++;
       elapsed = performance.now() - start;
     }
@@ -123,6 +124,10 @@
       db.exec('DROP INDEX idx_messages_channel; CREATE INDEX idx_channel_created ON messages (channel_id, created_at); ANALYZE;');
       const C = { plan: plan(db), ...timeQuery(db) };
 
+      // 6-2 보충. 메시지 검색 LIKE '%단어%': 앞에 %가 붙으면 B-tree 인덱스로 찾아갈 수 없음
+      const S = { plan: plan(db, SEARCH_QUERY), ...timeQuery(db, SEARCH_QUERY) };
+      const sHits = db.exec("SELECT COUNT(*) FROM messages WHERE content LIKE '%#77777%'")[0].values[0][0];
+
       // ---------- 6-3. INSERT M건: autocommit vs 한 번에 COMMIT
       status(`4/4 · INSERT ${M.toLocaleString()}건 속도 비교 중…`);
       await tick();
@@ -172,6 +177,22 @@
       : 'B(단일 인덱스)는 A보다 빨랐지만 여전히 정렬(TEMP B-TREE)이 필요해요.'}</p>
 </section>
 <section class="lab-card">
+  <h3>메시지 검색: LIKE '%단어%'</h3>
+  <pre class="query">${esc(SEARCH_QUERY)};</pre>
+  <div class="result-wrap"><table class="result">
+    <thead><tr><th>EXPLAIN QUERY PLAN</th><th>해석</th><th>평균 실행 시간</th></tr></thead>
+    <tbody><tr>
+      <td><code>${S.plan.map(esc).join('<br>')}</code></td>
+      <td>${/\bSCAN\b/.test(S.plan.join(' '))
+        ? '인덱스로 찾아가지 못하고 전체를 훑음 (MySQL type=ALL)' : esc(interpret(S.plan).join(' · '))}</td>
+      <td class="num">${fmtMs(S.avg)}<br><small>찾은 메시지 ${sHits}건</small></td>
+    </tr></tbody>
+  </table></div>
+  <p>검색어 앞에 <code>%</code>가 붙으면 "어디서 시작하는지" 모르기 때문에 정렬된 인덱스로 찾아갈 수 없어요.
+  채널 최근 메시지(C, ${fmtMs(C.avg)})보다 <b>약 ${(S.avg / C.avg).toFixed(0)}배</b> 느려요.
+  그래서 실제 대형 서비스는 메시지 검색용으로 DB와 별도의 <b>검색 전용 인덱스(검색 엔진)</b>를 따로 둬요.</p>
+</section>
+<section class="lab-card">
   <h3>6-3. INSERT ${M.toLocaleString()}건: autocommit vs 한 번에 COMMIT</h3>
   <div class="result-wrap"><table class="result">
     <thead><tr><th>방식</th><th>시간</th></tr></thead>
@@ -197,6 +218,10 @@
         '',
         `- 복합 인덱스(C)는 인덱스 없음(A)보다 약 ${(A.avg / C.avg).toFixed(0)}배 빠름`,
         '',
+        '| 메시지 검색 | EXPLAIN QUERY PLAN | 평균 실행 시간 |',
+        '|---|---|---|',
+        `| LIKE '%#77777%' | ${S.plan.join(' / ')} | ${fmtMs(S.avg)} |`,
+        '',
         `| INSERT ${M.toLocaleString()}건 | 시간 |`,
         '|---|---|',
         `| autocommit | ${fmtMs(autoMs)} |`,
@@ -204,7 +229,7 @@
         '',
         `- 트랜잭션으로 묶으면 약 ${(autoMs / txMs).toFixed(1)}배 빠름`
       ].join('\n');
-      window.labResult = { N, M, genMs, A, B, C, autoMs, txMs, env, markdown: lastMarkdown };
+      window.labResult = { N, M, genMs, A, B, C, S, sHits, autoMs, txMs, env, markdown: lastMarkdown };
       status('완료 ✔');
       copyBtn.disabled = false;
     } catch (e) {

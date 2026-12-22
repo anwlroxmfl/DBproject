@@ -118,6 +118,17 @@ LEFT JOIN channel_member cm ON u.user_id = cm.user_id
 GROUP BY u.user_id, u.name
 ORDER BY 가입채널수 DESC;
 
+-- 4-3. 메시지 검색: 내용에 '인덱스'가 들어간 메시지 (LIKE '%단어%')
+SELECT c.channel_name AS 채널,
+       IFNULL(u.name, '(탈퇴한 사용자)') AS 보낸사람,
+       m.content AS 내용,
+       m.created_at AS 시간
+FROM messages m
+JOIN channels c   ON m.channel_id = c.channel_id
+LEFT JOIN users u ON m.user_id = u.user_id
+WHERE m.content LIKE '%인덱스%'
+ORDER BY m.created_at DESC;
+
 
 -- =====================================================================
 --  ⑤ 뷰 · 저장 프로시저
@@ -259,6 +270,15 @@ SELECT * FROM messages
 WHERE channel_id = 1 ORDER BY created_at DESC LIMIT 50;
 
 SHOW INDEX FROM messages;          -- channel_id 인덱스가 사라지고 복합 인덱스가 대신함
+
+-- D. 메시지 검색 LIKE '%단어%' → 앞에 %가 있으면 인덱스로 찾아갈 수 없어 type=ALL
+EXPLAIN
+SELECT * FROM messages
+WHERE content LIKE '%#77777%' ORDER BY created_at DESC LIMIT 50;
+
+EXPLAIN ANALYZE
+SELECT * FROM messages
+WHERE content LIKE '%#77777%' ORDER BY created_at DESC LIMIT 50;
 
 -- ---------------------------------------------------------------------
 -- 6-3. 1만 건 INSERT: autocommit(매번 COMMIT) vs 한 번에 COMMIT

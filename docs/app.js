@@ -12,7 +12,10 @@ const REPO_URL = 'https://github.com/anwlroxmfl/DBproject';
 
 let SQL = null;
 let db = null;
-const state = { userId: null, channelId: null, limit: PAGE, tab: 'chat' };
+const state = {
+  userId: null, channelId: null, limit: PAGE, tab: 'chat',
+  searchQ: '', searchScope: 'all', focusMsgId: null
+};
 
 // lab.js가 sql.js 엔진을 함께 쓰도록 공유
 let resolveSqlReady;
@@ -303,6 +306,7 @@ ORDER BY u.user_id`);
   renderUsers();
   renderChannels();
   renderChat();
+  renderSearch();
 }
 
 function avatar(userId, name) {
@@ -439,15 +443,21 @@ LIMIT ?`, [ch.channel_id, state.limit]).reverse();
       box.append(el('div', { class: 'date-divider' }, el('span', {}, date)));
       lastDate = date;
     }
-    box.append(el('div', { class: 'msg' },
+    box.append(el('div', { class: `msg${m.msg_id === state.focusMsgId ? ' focus' : ''}`, 'data-msg-id': m.msg_id },
       avatar(m.user_id, m.sender),
       el('div', { class: 'msg-body' },
         el('div', { class: 'msg-head' },
           el('span', { class: `msg-sender${m.user_id === null ? ' deleted' : ''}` }, m.sender),
           el('span', { class: 'msg-time', title: `msg_id=${m.msg_id} · ${m.created_at}` }, m.created_at.slice(11, 16))),
-        el('div', { class: 'msg-content' }, m.content))));
+        el('div', { class: 'msg-content' }, highlight(m.content, state.searchQ)))));
   }
-  box.scrollTop = box.scrollHeight;
+  const focused = state.focusMsgId !== null && box.querySelector(`[data-msg-id="${state.focusMsgId}"]`);
+  if (focused) {
+    focused.scrollIntoView({ block: 'center' });
+    state.focusMsgId = null;
+  } else {
+    box.scrollTop = box.scrollHeight;
+  }
 
   if (!isMember) {
     note.append(el('span', { class: 'warn' },
@@ -501,6 +511,114 @@ ORDER BY name`, [ch.channel_id]);
     add.append(el('div', { class: 'inline-form' }, sel,
       el('button', { onclick: () => joinChannel(Number(sel.value), ch.channel_id) }, '멤버 추가')));
   }
+}
+
+// ---------------------------------------------------------------------
+//  메시지 검색 (LIKE)
+// ---------------------------------------------------------------------
+const SEARCH_LIMIT = 50;
+
+// LIKE에서 %와 _는 특수 문자라서, 사용자가 입력한 %·_를 글자 그대로 찾도록 \로 감쌈
+function escapeLike(s) {
+  return s.replace(/[\\%_]/g, (c) => `\\${c}`);
+}
+
+// 검색어 부분을 <mark>로 감싼 노드 목록 (textContent만 사용하므로 안전)
+function highlight(text, kw) {
+  if (!kw) return text;
+  const re = new RegExp(kw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
+  const out = [];
+  let last = 0;
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    if (m.index > last) out.push(text.slice(last, m.index));
+    out.push(el('mark', {}, m[0]));
+    last = m.index + m[0].length;
+    if (m[0].length === 0) re.lastIndex++;
+  }
+  if (last < text.length) out.push(text.slice(last));
+  return out;
+}
+
+function searchWhere() {
+  const where = ["m.content LIKE ? ESCAPE '\\'"];
+  const params = [`%${escapeLike(state.searchQ)}%`];
+  if (state.searchScope === 'channel' && state.channelId !== null) {
+    where.push('m.channel_id = ?');
+    params.push(state.channelId);
+  }
+  return { where: where.join(' AND '), params };
+}
+
+function renderSearch() {
+  const panel = $('#search-results');
+  panel.replaceChildren();
+  if (!state.searchQ) {
+    panel.hidden = true;
+    return;
+  }
+  panel.hidden = false;
+  const { where, params } = searchWhere();
+  let rows = [];
+  let total = 0;
+  try {
+    total = q(`SELECT COUNT(*) AS cnt FROM messages m WHERE ${where}`, params)[0].cnt;
+    rows = q(`SELECT m.msg_id, m.channel_id, c.channel_name, m.user_id,
+       IFNULL(u.name, '(탈퇴한 사용자)') AS sender, m.content, m.created_at
+FROM messages m
+JOIN channels c   ON m.channel_id = c.channel_id
+LEFT JOIN users u ON m.user_id = u.user_id
+WHERE ${where}
+ORDER BY m.created_at DESC, m.msg_id DESC
+LIMIT ${SEARCH_LIMIT}`, params);
+  } catch (e) {
+    panel.append(el('div', { class: 'err' }, explainError(e)));
+    return;
+  }
+
+  const scopeText = state.searchScope === 'channel'
+    ? `#${(cache.channels.find((c) => c.channel_id === state.channelId) || {}).channel_name || ''} 채널`
+    : '전체 채널';
+  panel.append(el('div', { class: 'search-head' },
+    el('span', {}, `"${state.searchQ}" 검색 결과 ${total}건 · ${scopeText}`,
+      total > SEARCH_LIMIT ? ` (최신 ${SEARCH_LIMIT}건 표시)` : ''),
+    el('button', { class: 'icon-btn always', title: '검색 닫기', 'aria-label': '검색 닫기', onclick: clearSearch }, '×')));
+
+  if (!rows.length) {
+    panel.append(el('div', { class: 'empty' }, '일치하는 메시지가 없어요.'));
+    return;
+  }
+  const ul = el('ul', { class: 'search-list' });
+  for (const m of rows) {
+    ul.append(el('li', {},
+      el('button', { class: 'search-item', onclick: () => jumpTo(m) },
+        el('div', { class: 'search-meta' },
+          el('span', { class: 'search-channel' }, `# ${m.channel_name}`),
+          el('span', { class: `msg-sender${m.user_id === null ? ' deleted' : ''}` }, m.sender),
+          el('span', { class: 'msg-time' }, m.created_at.slice(0, 16))),
+        el('div', { class: 'search-text' }, highlight(m.content, state.searchQ)))));
+  }
+  panel.append(ul);
+}
+
+// 결과를 누르면 그 채널로 이동하고, 메시지가 화면에 들어오도록 불러올 개수를 늘림
+function jumpTo(m) {
+  logGroup(`검색 결과로 이동: msg_id=${m.msg_id}`);
+  const newer = q(`SELECT COUNT(*) AS cnt FROM messages
+WHERE channel_id = ?
+  AND (created_at > ? OR (created_at = ? AND msg_id >= ?))`,
+  [m.channel_id, m.created_at, m.created_at, m.msg_id])[0].cnt;
+  state.channelId = m.channel_id;
+  state.limit = Math.max(PAGE, Math.ceil(newer / PAGE) * PAGE);
+  state.focusMsgId = m.msg_id;
+  savePrefs();
+  renderAll();
+}
+
+function clearSearch() {
+  state.searchQ = '';
+  $('#input-search').value = '';
+  renderAll();
 }
 
 // ---------------------------------------------------------------------
@@ -701,6 +819,29 @@ function bindEvents() {
     }
   });
   $('#form-message').addEventListener('submit', (e) => { e.preventDefault(); submitMessage(); });
+
+  let searchTimer = null;
+  const doSearch = () => {
+    const v = $('#input-search').value.trim();
+    if (v === state.searchQ) return;
+    state.searchQ = v;
+    if (v) logGroup(`메시지 검색: "${v}"`);
+    renderSearch();
+    renderChat();
+  };
+  $('#input-search').addEventListener('input', () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(doSearch, 300);
+  });
+  $('#input-search').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) { clearTimeout(searchTimer); doSearch(); }
+    if (e.key === 'Escape') clearSearch();
+  });
+  $('#search-scope').addEventListener('change', (e) => {
+    state.searchScope = e.target.value;
+    if (state.searchQ) logGroup(`메시지 검색 범위 변경: ${e.target.value === 'all' ? '전체 채널' : '이 채널'}`);
+    renderSearch();
+  });
 
   $('#btn-run').addEventListener('click', runConsole);
   $('#console-input').addEventListener('keydown', (e) => {
